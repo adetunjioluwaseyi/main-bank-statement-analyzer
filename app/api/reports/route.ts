@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import type { ResultSetHeader, RowDataPacket } from "mysql2";
-import { getPool, withMysqlTransaction } from "@/lib/mysql";
+import { getPersistedUser, getPool, withMysqlTransaction } from "@/lib/mysql";
 import { getAuthenticatedUser, getRequestIp } from "@/lib/server-session";
 import type { StatementReportInput } from "@/lib/statement-report";
 
@@ -80,6 +80,10 @@ export async function GET() {
   try {
     const user = await getAuthenticatedUser();
     if (!user) return NextResponse.json({ message: "Sign in is required." }, { status: 401 });
+    const persistedUser = await getPersistedUser(user.username);
+    if (!persistedUser || persistedUser.status !== "active") {
+      return NextResponse.json({ message: "Your account is not active or has not been provisioned." }, { status: 403 });
+    }
 
     const pool = getPool();
     const [rows] = await pool.execute<RowDataPacket[]>(
@@ -90,14 +94,14 @@ export async function GET() {
        WHERE user_id = ?
        ORDER BY analyzed_at DESC
        LIMIT 100`,
-      [user.id]
+      [persistedUser.id]
     );
     const [countRows] = await pool.execute<RowDataPacket[]>(
       `SELECT COUNT(*) AS total,
               COALESCE(SUM(status = 'success'), 0) AS successful,
               COALESCE(SUM(status = 'failed'), 0) AS failed
        FROM analyzed_statement_reports WHERE user_id = ?`,
-      [user.id]
+      [persistedUser.id]
     );
     const [activityRows] = await pool.execute<RowDataPacket[]>(
       `SELECT DATE_FORMAT(analyzed_at, '%Y-%m-%d') AS report_day,
@@ -108,7 +112,7 @@ export async function GET() {
          AND analyzed_at >= UTC_DATE() - INTERVAL 6 DAY
        GROUP BY DATE(analyzed_at)
        ORDER BY report_day`,
-      [user.id]
+      [persistedUser.id]
     );
 
     const records = rows.map((row) => ({
@@ -157,6 +161,10 @@ export async function POST(request: Request) {
     if (!input) {
       return NextResponse.json({ message: "The report summary is invalid." }, { status: 400 });
     }
+    const persistedUser = await getPersistedUser(user.username);
+    if (!persistedUser || persistedUser.status !== "active") {
+      return NextResponse.json({ message: "Your account is not active or has not been provisioned." }, { status: 403 });
+    }
 
     const transactionCount =
       input.status === "success" ? Math.max(0, Math.floor(input.transactionCount || 0)) : 0;
@@ -175,7 +183,7 @@ export async function POST(request: Request) {
            integrity_status, integrity_score, analysis_summary, failure_message)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
-          user.id,
+          persistedUser.id,
           input.fileName,
           input.fileSize ?? null,
           input.fileSha256 ?? null,
@@ -197,7 +205,7 @@ export async function POST(request: Request) {
         `INSERT INTO audit (user_id, action, entity_type, entity_id, details, ip_address)
          VALUES (?, ?, 'statement_report', ?, ?, ?)`,
         [
-          user.id,
+          persistedUser.id,
           `statement_analysis.${input.status}`,
           id,
           JSON.stringify({ fileName: input.fileName, transactionCount }),

@@ -1,7 +1,26 @@
 import mysql, { type Pool, type PoolConnection } from "mysql2/promise";
+import type { RowDataPacket } from "mysql2";
 
 const globalForMysql = globalThis as typeof globalThis & {
   statementAnalyzerPool?: Pool;
+};
+
+export interface PersistedUser {
+  id: string;
+  username: string;
+  email: string;
+  displayName: string;
+  role: "user" | "admin";
+  status: "active" | "suspended";
+}
+
+type PersistedUserRow = RowDataPacket & {
+  id: number | string | bigint;
+  ad_username: string;
+  email: string;
+  display_name: string;
+  role: string;
+  status: string;
 };
 
 function getPool(): Pool {
@@ -9,13 +28,9 @@ function getPool(): Pool {
     return globalForMysql.statementAnalyzerPool;
   }
 
-  const required = [
-    "MYSQL_HOST",
-    "MYSQL_DATABASE",
-    "MYSQL_USER",
-    "MYSQL_PASSWORD",
-  ] as const;
-  const missing = required.filter((key) => !process.env[key]);
+  const required = ["MYSQL_HOST", "MYSQL_DATABASE", "MYSQL_USER"] as const;
+  const missing: string[] = required.filter((key) => !process.env[key]?.trim());
+  if (process.env.MYSQL_PASSWORD === undefined) missing.push("MYSQL_PASSWORD");
   if (missing.length) {
     throw new Error(`Missing MySQL configuration: ${missing.join(", ")}`);
   }
@@ -41,6 +56,25 @@ function getPool(): Pool {
   });
   globalForMysql.statementAnalyzerPool = pool;
   return pool;
+}
+
+export async function getPersistedUser(username: string): Promise<PersistedUser | null> {
+  const [rows] = await getPool().execute<PersistedUserRow[]>(
+    `SELECT id, ad_username, email, display_name, role, status
+     FROM users WHERE ad_username = ? LIMIT 1`,
+    [username.trim().toLowerCase()]
+  );
+  const user = rows[0];
+  if (!user) return null;
+
+  return {
+    id: String(user.id),
+    username: user.ad_username,
+    email: user.email,
+    displayName: user.display_name,
+    role: user.role === "admin" ? "admin" : "user",
+    status: user.status === "suspended" ? "suspended" : "active",
+  };
 }
 
 export { getPool };

@@ -12,6 +12,7 @@ CREATE TABLE IF NOT EXISTS users (
   mobile VARCHAR(32) NULL,
   role ENUM('user', 'admin') NOT NULL DEFAULT 'user',
   status ENUM('active', 'suspended') NOT NULL DEFAULT 'active',
+  credit_score INT NOT NULL DEFAULT 650,
   created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
   last_login_at DATETIME(3) NULL,

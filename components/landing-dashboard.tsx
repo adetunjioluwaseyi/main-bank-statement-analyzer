@@ -40,6 +40,7 @@ interface LandingDashboardProps {
   records: StatementReportRecord[];
   summary: StatementDashboardSummary;
   onStartAnalysis: () => void;
+  onOpenAdmin: () => void;
   onLogout: () => void;
 }
 
@@ -95,6 +96,7 @@ export function LandingDashboard({
   records,
   summary,
   onStartAnalysis,
+  onOpenAdmin,
   onLogout,
 }: LandingDashboardProps) {
   const [search, setSearch] = useState("");
@@ -183,6 +185,19 @@ export function LandingDashboard({
               <span className="hidden text-xs font-medium text-slate-500 sm:inline">
                 Active Directory
               </span>
+              {user.role === "admin" && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={onOpenAdmin}
+                  className="gap-1.5 rounded-xl border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100"
+                >
+                  <ShieldCheck className="h-4 w-4" />
+                  <span className="hidden sm:inline">Admin dashboard</span>
+                  <span className="sm:hidden">Admin</span>
+                </Button>
+              )}
               <div className="flex items-center gap-2 rounded-full border border-slate-200 bg-white py-1 pl-1 pr-3">
                 <span className="flex h-8 w-8 items-center justify-center rounded-full bg-[#EAF3F4] text-xs font-bold text-[#183238]">
                   {user.name.slice(0, 2).toUpperCase()}
@@ -215,7 +230,7 @@ export function LandingDashboard({
                 Welcome back, {firstName} <span aria-hidden="true">👋</span>
               </h1>
               <p className="mt-1.5 text-sm text-slate-500">
-                Here&apos;s your statement activity. History is temporary until database storage is enabled.
+                Here&apos;s your recent statement activity. Analysis summaries are saved to your account.
               </p>
             </div>
             <Button
@@ -234,7 +249,7 @@ export function LandingDashboard({
               icon={<FileText className="h-5 w-5" />}
               label="Statements analyzed"
               value={summary.total}
-              detail="Analysis attempts in this page session"
+              detail="Saved analysis attempts"
               tone="blue"
             />
             <SummaryCard
@@ -255,7 +270,7 @@ export function LandingDashboard({
               icon={<BarChart3 className="h-5 w-5" />}
               label="Success rate"
               value={`${successRate}%`}
-              detail={records.length ? "Based on your analysis history" : "Updates after your first analysis"}
+              detail={records.length ? "Based on your saved analyses" : "Updates after your first analysis"}
               tone="violet"
             />
           </section>
@@ -324,7 +339,7 @@ export function LandingDashboard({
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 px-5 py-4 sm:px-6">
               <div>
                 <h2 className="text-base font-bold text-slate-800">Recent analyses</h2>
-                <p className="mt-1 text-xs text-slate-500">Temporary history; cleared on refresh or sign-out</p>
+                <p className="mt-1 text-xs text-slate-500">Analysis summaries saved to your account</p>
               </div>
               <span className="inline-flex items-center gap-1.5 rounded-full bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-500">
                 <Clock3 className="h-3.5 w-3.5" />

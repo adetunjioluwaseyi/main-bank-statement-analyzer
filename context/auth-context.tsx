@@ -9,9 +9,14 @@ export interface UserProfile {
   photoURL: string;
   role: 'user' | 'admin';
   status: 'active' | 'suspended';
+  creditScore?: number;
   createdAt: string;
   lastActiveAt: string;
   uploadedFilesCount: number;
+  successfulAnalyses?: number;
+  failedAnalyses?: number;
+  transactionCount?: number;
+  lastAnalysisAt?: string;
 }
 
 export interface AuthenticatedIdentity {
@@ -133,7 +138,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         user,
         profile,
         loading,
-        isAdmin: false,
+        isAdmin: profile?.role === 'admin',
         isSuspended: profile?.status === 'suspended',
         logoutUser,
         refreshProfile,

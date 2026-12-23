@@ -1,20 +1,28 @@
 'use client';
 
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { useAuth, UserProfile } from '@/context/auth-context';
 import {
+  createProvisionedUser,
+  fetchAdminAudit,
+  fetchAdminActivity,
   fetchAllUsers,
   fetchAllUploads,
   toggleUserSuspension,
   updateUserRole,
+  updateUserCreditScore,
   deleteUserRecord,
   deleteUploadRecord,
   UploadRecord,
+  ProvisionUserInput,
+  AdminDailyActivity,
+  AdminAuditEntry,
 } from '@/lib/admin-service';
 import {
   Dialog,
   DialogContent,
   DialogDescription,
+  DialogFooter,
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
@@ -26,20 +34,28 @@ import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import {
   Users,
   FileSpreadsheet,
-  Shield,
-  ShieldAlert,
   UserX,
   UserCheck,
   Trash2,
   Search,
   RefreshCw,
-  AlertCircle,
-  FileText,
   Activity,
-  ArrowUpDown,
-  CheckCircle2,
+  Download,
+  UserPlus,
+  ClipboardList,
 } from 'lucide-react';
+import {
+  Bar,
+  BarChart,
+  CartesianGrid,
+  Legend,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
 import { toast } from 'sonner';
+import * as XLSX from 'xlsx';
 
 interface AdminDashboardProps {
   open: boolean;
@@ -51,36 +67,135 @@ export function AdminDashboard({ open, onOpenChange }: AdminDashboardProps) {
 
   const [users, setUsers] = useState<UserProfile[]>([]);
   const [uploads, setUploads] = useState<UploadRecord[]>([]);
+  const [activity, setActivity] = useState<AdminDailyActivity[]>([]);
+  const [auditEntries, setAuditEntries] = useState<AdminAuditEntry[]>([]);
   const [loading, setLoading] = useState(false);
+  const [inviteOpen, setInviteOpen] = useState(false);
   const [userSearch, setUserSearch] = useState('');
   const [uploadSearch, setUploadSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'suspended'>('all');
   const [roleFilter, setRoleFilter] = useState<'all' | 'user' | 'admin'>('all');
   const [actionInProgress, setActionInProgress] = useState<string | null>(null);
+  const [newUser, setNewUser] = useState<Omit<ProvisionUserInput, 'displayName'> & {
+    firstName: string;
+    lastName: string;
+  }>({
+    username: '',
+    email: '',
+    firstName: '',
+    lastName: '',
+    role: 'user',
+    creditScore: 650,
+  });
+  const [creditScoreDrafts, setCreditScoreDrafts] = useState<Record<string, string>>({});
 
-  const loadAdminData = async () => {
+  const loadAdminData = useCallback(async () => {
     if (!isAdmin) return;
     setLoading(true);
     try {
-      const [allUsers, allUploads] = await Promise.all([
-        fetchAllUsers().catch(() => []),
-        fetchAllUploads().catch(() => []),
+      const [userResult, uploadResult, activityResult, auditResult] = await Promise.allSettled([
+        fetchAllUsers(),
+        fetchAllUploads(),
+        fetchAdminActivity(),
+        fetchAdminAudit(),
       ]);
-      setUsers(allUsers || []);
-      setUploads(allUploads || []);
-    } catch (err) {
-      console.error(err);
-      toast.error('Could not load administrative data');
+      if (userResult.status === 'fulfilled') {
+        setUsers(userResult.value);
+        setCreditScoreDrafts(
+          Object.fromEntries(
+            userResult.value.map((user) => [user.uid, String(user.creditScore ?? 650)])
+          )
+        );
+      } else {
+        console.error('[Admin] Could not load provisioned users:', userResult.reason);
+        toast.error(
+          userResult.reason instanceof Error
+            ? userResult.reason.message
+            : 'Could not load provisioned users'
+        );
+      }
+      if (uploadResult.status === 'fulfilled') {
+        setUploads(uploadResult.value);
+      } else {
+        console.error('[Admin] Could not load statement uploads:', uploadResult.reason);
+        toast.error('Could not load statement uploads');
+      }
+      if (activityResult.status === 'fulfilled') {
+        setActivity(activityResult.value);
+      } else {
+        console.error('[Admin] Could not load analysis activity:', activityResult.reason);
+        toast.error('Could not load analysis activity');
+      }
+      if (auditResult.status === 'fulfilled') {
+        setAuditEntries(auditResult.value);
+      } else {
+        console.error('[Admin] Could not load audit activity:', auditResult.reason);
+        toast.error('Could not load audit activity');
+      }
     } finally {
       setLoading(false);
     }
-  };
+  }, [isAdmin]);
 
   useEffect(() => {
     if (open && isAdmin) {
-      loadAdminData();
+      void loadAdminData();
     }
-  }, [open, isAdmin]);
+  }, [open, isAdmin, loadAdminData]);
+
+  const handleCreateUser = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setActionInProgress('create-user');
+    try {
+      const { firstName, lastName, ...userFields } = newUser;
+      const createdUser = await createProvisionedUser({
+        ...userFields,
+        displayName: `${firstName.trim()} ${lastName.trim()}`.trim(),
+      });
+      setUsers((current) => [createdUser, ...current]);
+      setNewUser({
+        username: '',
+        email: '',
+        firstName: '',
+        lastName: '',
+        role: 'user',
+        creditScore: 650,
+      });
+      setInviteOpen(false);
+      toast.success(`Provisioned AD account ${createdUser.email}`);
+    } catch (error) {
+      console.error('[Admin] Could not provision AD user:', error);
+      toast.error(
+        error instanceof Error ? error.message : 'Could not provision the AD user.'
+      );
+    } finally {
+      setActionInProgress(null);
+    }
+  };
+
+  const handleUpdateCreditScore = async (user: UserProfile) => {
+    const creditScore = Number(creditScoreDrafts[user.uid]);
+    if (!Number.isInteger(creditScore) || creditScore < 0 || creditScore > 850) {
+      toast.error('Credit score must be a whole number from 0 to 850.');
+      return;
+    }
+
+    setActionInProgress(`credit-${user.uid}`);
+    try {
+      await updateUserCreditScore(user.uid, creditScore);
+      setUsers((current) =>
+        current.map((item) =>
+          item.uid === user.uid ? { ...item, creditScore } : item
+        )
+      );
+      toast.success(`Credit score updated for ${user.email}`);
+    } catch (error) {
+      console.error('[Admin] Could not update credit score:', error);
+      toast.error(error instanceof Error ? error.message : 'Could not update credit score');
+    } finally {
+      setActionInProgress(null);
+    }
+  };
 
   // Handle Suspend/Unsuspend
   const handleToggleSuspend = async (u: UserProfile) => {
@@ -136,7 +251,7 @@ export function AdminDashboard({ open, onOpenChange }: AdminDashboardProps) {
       toast.error('You cannot delete your own account');
       return;
     }
-    if (!window.confirm(`Are you sure you want to permanently delete user record for ${u.email}?`)) {
+    if (!window.confirm(`Permanently delete ${u.email} and their saved analysis history?`)) {
       return;
     }
     setActionInProgress(u.uid);
@@ -170,6 +285,59 @@ export function AdminDashboard({ open, onOpenChange }: AdminDashboardProps) {
     }
   };
 
+  const handleExport = () => {
+    const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(
+      workbook,
+      XLSX.utils.json_to_sheet(
+        users.map((user) => ({
+          Name: user.displayName,
+          Email: user.email,
+          Role: user.role,
+          Status: user.status,
+          'Credit score': user.creditScore,
+          Analyses: user.uploadedFilesCount,
+          'Successful analyses': user.successfulAnalyses,
+          'Failed analyses': user.failedAnalyses,
+          Transactions: user.transactionCount,
+          'Last active': user.lastActiveAt,
+        }))
+      ),
+      'Staff'
+    );
+    XLSX.utils.book_append_sheet(
+      workbook,
+      XLSX.utils.json_to_sheet(
+        uploads.map((report) => ({
+          Statement: report.fileName,
+          User: report.userName,
+          Email: report.userEmail,
+          Transactions: report.rowCount,
+          'Closing balance': report.closingBalance,
+          'Net cash flow': report.netCashFlow,
+          'Analyzed at': report.uploadedAt,
+        }))
+      ),
+      'Analyses'
+    );
+    XLSX.utils.book_append_sheet(
+      workbook,
+      XLSX.utils.json_to_sheet(
+        auditEntries.map((entry) => ({
+          Action: entry.action,
+          Actor: entry.actorName,
+          Email: entry.actorEmail,
+          Entity: entry.entityType,
+          'Entity ID': entry.entityId,
+          Details: typeof entry.details === 'string' ? entry.details : JSON.stringify(entry.details),
+          Date: entry.createdAt,
+        }))
+      ),
+      'Audit logs'
+    );
+    XLSX.writeFile(workbook, 'statement-analyzer-admin.xlsx');
+  };
+
   // Filtered users
   const filteredUsers = useMemo(() => {
     return users.filter((u) => {
@@ -197,40 +365,75 @@ export function AdminDashboard({ open, onOpenChange }: AdminDashboardProps) {
   const activeCount = users.filter((u) => u.status === 'active').length;
   const suspendedCount = users.filter((u) => u.status === 'suspended').length;
   const adminCount = users.filter((u) => u.role === 'admin').length;
+  const userActivity = [...users]
+    .filter((user) => (user.successfulAnalyses || 0) + (user.failedAnalyses || 0) > 0)
+    .sort(
+      (left, right) =>
+        (right.successfulAnalyses || 0) +
+        (right.failedAnalyses || 0) -
+        ((left.successfulAnalyses || 0) + (left.failedAnalyses || 0))
+    )
+    .slice(0, 10)
+    .map((user) => ({
+      name: user.displayName || user.email,
+      successful: user.successfulAnalyses || 0,
+      failed: user.failedAnalyses || 0,
+    }));
+
+  if (!isAdmin) return null;
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-5xl max-h-[90vh] flex flex-col p-6 overflow-hidden">
-        <DialogHeader className="flex flex-row items-center justify-between pb-4 border-b">
-          <div className="space-y-1">
-            <div className="flex items-center gap-2">
-              <Shield className="w-5 h-5 text-amber-600" />
-              <DialogTitle className="text-xl font-bold tracking-tight">
-                Admin Console
-              </DialogTitle>
-              <Badge variant="secondary" className="bg-amber-100 text-amber-900 border-amber-300">
-                Authorized Admin
-              </Badge>
+    <>
+      <div
+        className={`fixed inset-0 z-40 overflow-y-auto bg-[#f4f7fc] text-slate-900 ${
+          open ? '' : 'hidden'
+        }`}
+        aria-hidden={!open}
+      >
+        <main className="mx-auto min-h-screen max-w-[1540px] px-4 py-6 sm:px-7 lg:px-10">
+          <header className="flex flex-wrap items-center justify-between gap-4">
+            <div>
+              <h1 className="text-2xl font-bold tracking-tight text-[#102d55] sm:text-3xl">
+                System Control Panel
+              </h1>
+              <p className="mt-1 text-sm text-slate-500">
+                Staff accounts, analysis activity, and audit data
+              </p>
             </div>
-            <DialogDescription className="text-xs text-muted-foreground">
-              Oversee registered Gmail users, monitor uploaded bank statements, and manage account permissions.
-            </DialogDescription>
-          </div>
-          <Button
-            id="admin-refresh-btn"
-            variant="outline"
-            size="sm"
-            onClick={loadAdminData}
-            disabled={loading}
-            className="gap-2 text-xs"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-            Refresh
-          </Button>
-        </DialogHeader>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                id="admin-refresh-btn"
+                variant="outline"
+                onClick={() => void loadAdminData()}
+                disabled={loading}
+                className="gap-2 rounded-xl border-slate-200 bg-white"
+              >
+                <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
+                Refresh data
+              </Button>
+              <Button
+                onClick={() => setInviteOpen(true)}
+                className="gap-2 rounded-xl border border-emerald-700/20 bg-white text-emerald-800 hover:bg-emerald-50"
+                variant="outline"
+              >
+                <UserPlus className="h-4 w-4" />
+                Invite Staff
+              </Button>
+              <Button
+                onClick={handleExport}
+                className="gap-2 rounded-xl bg-emerald-800 text-white hover:bg-emerald-900"
+              >
+                <Download className="h-4 w-4" />
+                Export Excel (.xlsx)
+              </Button>
+              <Button variant="ghost" onClick={() => onOpenChange(false)}>
+                Back
+              </Button>
+            </div>
+          </header>
 
         {/* Top Metric Cards */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 py-3">
+        <div className="grid grid-cols-2 gap-3 py-6 sm:grid-cols-3 xl:grid-cols-5">
           <div className="p-3 bg-muted/40 rounded-lg border">
             <div className="flex items-center justify-between text-muted-foreground">
               <span className="text-xs font-medium">Total Users</span>
@@ -268,25 +471,41 @@ export function AdminDashboard({ open, onOpenChange }: AdminDashboardProps) {
             <div className="text-xl font-bold text-blue-950 mt-1">{uploads.length}</div>
             <div className="text-[10px] text-blue-700 mt-0.5">Analyzed & logged</div>
           </div>
+          <div className="p-3 bg-violet-50/60 rounded-lg border border-violet-200/60">
+            <div className="flex items-center justify-between text-violet-800">
+              <span className="text-xs font-medium">Audit events</span>
+              <ClipboardList className="w-3.5 h-3.5" />
+            </div>
+            <div className="text-xl font-bold text-violet-950 mt-1">{auditEntries.length}</div>
+            <div className="text-[10px] text-violet-700 mt-0.5">Most recent records</div>
+          </div>
         </div>
 
-        {/* Tabs: Users & Uploads */}
-        <Tabs defaultValue="users" className="flex-1 flex flex-col min-h-0">
+        {/* Control panel sections */}
+        <Tabs defaultValue="overview" className="flex min-h-[65vh] flex-col">
           <div className="flex items-center justify-between pb-2">
-            <TabsList className="grid grid-cols-2 w-64">
-              <TabsTrigger value="users" className="text-xs gap-1.5">
-                <Users className="w-3.5 h-3.5" />
-                Users ({users.length})
+            <TabsList className="flex h-auto flex-wrap justify-start gap-2 bg-transparent p-0">
+              <TabsTrigger value="overview" className="gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2 data-[state=active]:border-emerald-300 data-[state=active]:bg-emerald-50 data-[state=active]:text-emerald-900">
+                <Activity className="w-3.5 h-3.5" />
+                Overview
               </TabsTrigger>
-              <TabsTrigger value="uploads" className="text-xs gap-1.5">
+              <TabsTrigger value="analyses" className="gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2 data-[state=active]:border-emerald-300 data-[state=active]:bg-emerald-50 data-[state=active]:text-emerald-900">
                 <FileSpreadsheet className="w-3.5 h-3.5" />
-                Uploads ({uploads.length})
+                Analyses ({uploads.length})
+              </TabsTrigger>
+              <TabsTrigger value="audit" className="gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2 data-[state=active]:border-emerald-300 data-[state=active]:bg-emerald-50 data-[state=active]:text-emerald-900">
+                <ClipboardList className="w-3.5 h-3.5" />
+                Audit Logs ({auditEntries.length})
+              </TabsTrigger>
+              <TabsTrigger value="staff" className="gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2 data-[state=active]:border-emerald-300 data-[state=active]:bg-emerald-50 data-[state=active]:text-emerald-900">
+                <Users className="w-3.5 h-3.5" />
+                Staff ({users.length})
               </TabsTrigger>
             </TabsList>
           </div>
 
-          {/* Users Tab Content */}
-          <TabsContent value="users" className="flex-1 flex flex-col min-h-0 space-y-3 m-0">
+          {/* Staff management */}
+          <TabsContent value="staff" className="flex flex-col space-y-3">
             {/* Search & Filter Bar */}
             <div className="flex flex-wrap gap-2 items-center">
               <div className="relative flex-1 min-w-[200px]">
@@ -369,7 +588,8 @@ export function AdminDashboard({ open, onOpenChange }: AdminDashboardProps) {
                     <th className="p-2.5 font-semibold">User</th>
                     <th className="p-2.5 font-semibold">Role</th>
                     <th className="p-2.5 font-semibold">Status</th>
-                    <th className="p-2.5 font-semibold text-center">Uploads</th>
+                    <th className="p-2.5 font-semibold text-center">Analyses</th>
+                    <th className="p-2.5 font-semibold text-center">Credit score</th>
                     <th className="p-2.5 font-semibold">Last Active</th>
                     <th className="p-2.5 font-semibold text-right">Actions</th>
                   </tr>
@@ -377,7 +597,7 @@ export function AdminDashboard({ open, onOpenChange }: AdminDashboardProps) {
                 <tbody className="divide-y divide-border">
                   {filteredUsers.length === 0 ? (
                     <tr>
-                      <td colSpan={6} className="p-6 text-center text-muted-foreground">
+                      <td colSpan={7} className="p-6 text-center text-muted-foreground">
                         No registered users found matching your filters.
                       </td>
                     </tr>
@@ -433,6 +653,38 @@ export function AdminDashboard({ open, onOpenChange }: AdminDashboardProps) {
                           </td>
                           <td className="p-2.5 text-center font-medium">
                             {u.uploadedFilesCount || 0}
+                          </td>
+                          <td className="p-2.5">
+                            <div className="flex items-center justify-center gap-1">
+                              <Input
+                                aria-label={`${u.displayName} credit score`}
+                                type="number"
+                                min={0}
+                                max={850}
+                                step={1}
+                                disabled={isProcessing}
+                                value={creditScoreDrafts[u.uid] ?? String(u.creditScore ?? 650)}
+                                onChange={(event) =>
+                                  setCreditScoreDrafts((current) => ({
+                                    ...current,
+                                    [u.uid]: event.target.value,
+                                  }))
+                                }
+                                className="h-7 w-20 px-2 text-center text-xs"
+                              />
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                disabled={
+                                  isProcessing ||
+                                  Number(creditScoreDrafts[u.uid]) === (u.creditScore ?? 650)
+                                }
+                                onClick={() => void handleUpdateCreditScore(u)}
+                                className="h-7 px-2 text-[10px]"
+                              >
+                                Save
+                              </Button>
+                            </div>
                           </td>
                           <td className="p-2.5 text-muted-foreground text-[11px]">
                             {u.lastActiveAt
@@ -504,8 +756,166 @@ export function AdminDashboard({ open, onOpenChange }: AdminDashboardProps) {
             </div>
           </TabsContent>
 
+          <TabsContent value="overview" className="space-y-4">
+            <div className="grid gap-4 lg:grid-cols-2">
+              <section className="rounded-lg border bg-card p-4">
+                <h3 className="text-sm font-semibold">Analyses by user</h3>
+                <p className="mb-3 text-xs text-muted-foreground">
+                  Successful and failed statement analysis records across all users.
+                </p>
+                {userActivity.length === 0 ? (
+                  <div className="flex h-64 items-center justify-center text-sm text-muted-foreground">
+                    No saved analysis activity yet.
+                  </div>
+                ) : (
+                  <ResponsiveContainer width="100%" height={280}>
+                    <BarChart data={userActivity} margin={{ top: 8, right: 12, bottom: 8, left: 4 }}>
+                      <CartesianGrid strokeDasharray="3 3" vertical={false} />
+                      <XAxis dataKey="name" tick={{ fontSize: 10 }} interval={0} angle={-20} textAnchor="end" height={55} />
+                      <YAxis allowDecimals={false} tick={{ fontSize: 10 }} />
+                      <Tooltip />
+                      <Legend wrapperStyle={{ fontSize: 11 }} />
+                      <Bar dataKey="successful" name="Successful" stackId="analyses" fill="#059669" radius={[3, 3, 0, 0]} />
+                      <Bar dataKey="failed" name="Failed" stackId="analyses" fill="#ef4444" radius={[3, 3, 0, 0]} />
+                    </BarChart>
+                  </ResponsiveContainer>
+                )}
+              </section>
+
+              <section className="rounded-lg border bg-card p-4">
+                <h3 className="text-sm font-semibold">Daily activity</h3>
+                <p className="mb-3 text-xs text-muted-foreground">
+                  Analysis outcomes and transactions processed over the last 14 days.
+                </p>
+                {activity.length === 0 ? (
+                  <div className="flex h-64 items-center justify-center text-sm text-muted-foreground">
+                    No activity recorded in the last 14 days.
+                  </div>
+                ) : (
+                  <ResponsiveContainer width="100%" height={280}>
+                    <BarChart data={activity} margin={{ top: 8, right: 12, bottom: 4, left: 4 }}>
+                      <CartesianGrid strokeDasharray="3 3" vertical={false} />
+                      <XAxis
+                        dataKey="date"
+                        tick={{ fontSize: 10 }}
+                        tickFormatter={(value: string) =>
+                          new Date(`${value}T00:00:00`).toLocaleDateString(undefined, {
+                            month: 'short',
+                            day: 'numeric',
+                          })
+                        }
+                      />
+                      <YAxis allowDecimals={false} tick={{ fontSize: 10 }} />
+                      <Tooltip />
+                      <Legend wrapperStyle={{ fontSize: 11 }} />
+                      <Bar dataKey="successful" name="Successful" fill="#059669" radius={[3, 3, 0, 0]} />
+                      <Bar dataKey="failed" name="Failed" fill="#ef4444" radius={[3, 3, 0, 0]} />
+                    </BarChart>
+                  </ResponsiveContainer>
+                )}
+              </section>
+            </div>
+
+            <section className="rounded-lg border bg-card p-4">
+              <h3 className="mb-3 text-sm font-semibold">User activity summary</h3>
+              <div className="overflow-auto">
+                <table className="w-full text-xs text-left">
+                  <thead className="border-b text-muted-foreground">
+                    <tr>
+                      <th className="p-2">User</th>
+                      <th className="p-2 text-right">Successful</th>
+                      <th className="p-2 text-right">Failed</th>
+                      <th className="p-2 text-right">Transactions</th>
+                      <th className="p-2 text-right">Last analysis</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y">
+                    {users.map((user) => (
+                      <tr key={user.uid}>
+                        <td className="p-2">
+                          <span className="font-medium">{user.displayName}</span>
+                          <span className="ml-2 text-muted-foreground">{user.email}</span>
+                        </td>
+                        <td className="p-2 text-right">{user.successfulAnalyses || 0}</td>
+                        <td className="p-2 text-right">{user.failedAnalyses || 0}</td>
+                        <td className="p-2 text-right">{user.transactionCount || 0}</td>
+                        <td className="p-2 text-right text-muted-foreground">
+                          {user.lastAnalysisAt
+                            ? new Date(user.lastAnalysisAt).toLocaleString()
+                            : 'Never'}
+                        </td>
+                      </tr>
+                    ))}
+                    {users.length === 0 && (
+                      <tr>
+                        <td colSpan={5} className="p-5 text-center text-muted-foreground">
+                          No users found.
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+
+            <div className="grid gap-4 lg:grid-cols-2">
+              <section className="rounded-lg border bg-card p-4">
+                <div className="mb-3 flex items-center justify-between">
+                  <h3 className="text-sm font-semibold">Recent analyses</h3>
+                  <span className="text-xs text-muted-foreground">{uploads.length} total</span>
+                </div>
+                <div className="space-y-2">
+                  {uploads.slice(0, 5).map((report) => (
+                    <div key={report.id} className="flex items-center justify-between gap-3 rounded-lg bg-slate-50 px-3 py-2">
+                      <div className="min-w-0">
+                        <p className="truncate text-xs font-medium">{report.fileName}</p>
+                        <p className="truncate text-[11px] text-muted-foreground">
+                          {report.userName} · {report.userEmail}
+                        </p>
+                      </div>
+                      <span className="shrink-0 text-[11px] text-muted-foreground">
+                        {report.uploadedAt ? new Date(report.uploadedAt).toLocaleDateString() : '—'}
+                      </span>
+                    </div>
+                  ))}
+                  {uploads.length === 0 && (
+                    <p className="rounded-lg bg-slate-50 p-5 text-center text-xs text-muted-foreground">
+                      No analysis records available.
+                    </p>
+                  )}
+                </div>
+              </section>
+              <section className="rounded-lg border bg-card p-4">
+                <div className="mb-3 flex items-center justify-between">
+                  <h3 className="text-sm font-semibold">Recent audit activity</h3>
+                  <span className="text-xs text-muted-foreground">{auditEntries.length} records</span>
+                </div>
+                <div className="space-y-2">
+                  {auditEntries.slice(0, 5).map((entry) => (
+                    <div key={entry.id} className="flex items-center justify-between gap-3 rounded-lg bg-slate-50 px-3 py-2">
+                      <div className="min-w-0">
+                        <p className="truncate text-xs font-medium">{entry.action.replaceAll('_', ' ')}</p>
+                        <p className="truncate text-[11px] text-muted-foreground">
+                          {entry.actorName}{entry.actorEmail ? ` · ${entry.actorEmail}` : ''}
+                        </p>
+                      </div>
+                      <span className="shrink-0 text-[11px] text-muted-foreground">
+                        {entry.createdAt ? new Date(entry.createdAt).toLocaleDateString() : '—'}
+                      </span>
+                    </div>
+                  ))}
+                  {auditEntries.length === 0 && (
+                    <p className="rounded-lg bg-slate-50 p-5 text-center text-xs text-muted-foreground">
+                      No audit records available.
+                    </p>
+                  )}
+                </div>
+              </section>
+            </div>
+          </TabsContent>
+
           {/* Uploads Tab Content */}
-          <TabsContent value="uploads" className="flex-1 flex flex-col min-h-0 space-y-3 m-0">
+          <TabsContent value="analyses" className="flex flex-col space-y-3">
             <div className="flex items-center justify-between">
               <div className="relative flex-1 max-w-sm">
                 <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground" />
@@ -616,8 +1026,201 @@ export function AdminDashboard({ open, onOpenChange }: AdminDashboardProps) {
               </table>
             </div>
           </TabsContent>
+
+          <TabsContent value="audit" className="space-y-3">
+            <section className="overflow-hidden rounded-xl border bg-white">
+              <div className="border-b px-4 py-3">
+                <h2 className="font-semibold">Audit logs</h2>
+                <p className="text-xs text-muted-foreground">
+                  Recent user sign-ins, analyses, and administrator changes.
+                </p>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[760px] text-left text-xs">
+                  <thead className="bg-slate-50 text-muted-foreground">
+                    <tr>
+                      <th className="p-3">Activity</th>
+                      <th className="p-3">Performed by</th>
+                      <th className="p-3">Record</th>
+                      <th className="p-3">Details</th>
+                      <th className="p-3">Date</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y">
+                    {auditEntries.map((entry) => (
+                      <tr key={entry.id}>
+                        <td className="p-3 font-medium">{entry.action.replaceAll('_', ' ')}</td>
+                        <td className="p-3">
+                          <div>{entry.actorName}</div>
+                          <div className="text-[11px] text-muted-foreground">{entry.actorEmail}</div>
+                        </td>
+                        <td className="p-3">
+                          {entry.entityType}
+                          {entry.entityId ? ` · ${entry.entityId}` : ''}
+                        </td>
+                        <td className="max-w-[280px] truncate p-3 text-muted-foreground">
+                          {typeof entry.details === 'string'
+                            ? entry.details
+                            : entry.details
+                              ? JSON.stringify(entry.details)
+                              : '—'}
+                        </td>
+                        <td className="whitespace-nowrap p-3 text-muted-foreground">
+                          {entry.createdAt ? new Date(entry.createdAt).toLocaleString() : '—'}
+                        </td>
+                      </tr>
+                    ))}
+                    {auditEntries.length === 0 && (
+                      <tr>
+                        <td colSpan={5} className="p-8 text-center text-muted-foreground">
+                          No audit activity has been recorded yet.
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          </TabsContent>
         </Tabs>
-      </DialogContent>
-    </Dialog>
+        </main>
+      </div>
+
+      <Dialog
+        open={open && inviteOpen}
+        onOpenChange={setInviteOpen}
+      >
+        <DialogContent className="max-w-2xl rounded-2xl bg-white p-7">
+          <DialogHeader className="text-left">
+            <DialogTitle className="text-xl">Invite Staff Member</DialogTitle>
+            <DialogDescription>
+              Create a staff profile. They will sign in with their existing Active Directory account.
+            </DialogDescription>
+          </DialogHeader>
+          <form onSubmit={handleCreateUser} className="space-y-5">
+            <div className="grid gap-4 sm:grid-cols-2">
+              <label className="space-y-1.5 text-sm font-medium">
+                First name
+                <Input
+                  autoComplete="given-name"
+                  placeholder="e.g. Amina"
+                  maxLength={80}
+                  required
+                  value={newUser.firstName}
+                  onChange={(event) =>
+                    setNewUser((current) => ({ ...current, firstName: event.target.value }))
+                  }
+                />
+              </label>
+              <label className="space-y-1.5 text-sm font-medium">
+                Last name
+                <Input
+                  autoComplete="family-name"
+                  placeholder="e.g. Yusuf"
+                  maxLength={80}
+                  required
+                  value={newUser.lastName}
+                  onChange={(event) =>
+                    setNewUser((current) => ({ ...current, lastName: event.target.value }))
+                  }
+                />
+              </label>
+              <label className="space-y-1.5 text-sm font-medium">
+                AD username
+                <Input
+                  autoComplete="off"
+                  placeholder="e.g. ayusuf"
+                  maxLength={64}
+                  required
+                  value={newUser.username}
+                  onChange={(event) =>
+                    setNewUser((current) => ({ ...current, username: event.target.value }))
+                  }
+                />
+              </label>
+              <label className="space-y-1.5 text-sm font-medium">
+                Corporate email
+                <Input
+                  type="email"
+                  autoComplete="email"
+                  placeholder="name@company.com"
+                  maxLength={254}
+                  required
+                  value={newUser.email}
+                  onChange={(event) =>
+                    setNewUser((current) => ({ ...current, email: event.target.value }))
+                  }
+                />
+              </label>
+              <label className="space-y-1.5 text-sm font-medium">
+                Assigned role
+                <select
+                  aria-label="Assigned role"
+                  value={newUser.role}
+                  onChange={(event) =>
+                    setNewUser((current) => ({
+                      ...current,
+                      role: event.target.value as 'user' | 'admin',
+                    }))
+                  }
+                  className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
+                >
+                  <option value="user">User</option>
+                  <option value="admin">Admin</option>
+                </select>
+              </label>
+              <label className="space-y-1.5 text-sm font-medium">
+                Authentication provider
+                <select
+                  aria-label="Authentication provider"
+                  disabled
+                  value="ad"
+                  className="flex h-10 w-full rounded-md border border-input bg-slate-50 px-3 py-2 text-sm text-slate-600"
+                >
+                  <option value="ad">AD (Active Directory)</option>
+                </select>
+              </label>
+              <label className="space-y-1.5 text-sm font-medium sm:col-span-2">
+                Assigned credit score
+                <Input
+                  type="number"
+                  min={0}
+                  max={850}
+                  step={1}
+                  required
+                  value={newUser.creditScore}
+                  onChange={(event) =>
+                    setNewUser((current) => ({
+                      ...current,
+                      creditScore: Number(event.target.value),
+                    }))
+                  }
+                />
+                <span className="block text-xs font-normal text-muted-foreground">
+                  Enter a whole number between 0 and 850.
+                </span>
+              </label>
+            </div>
+            <DialogFooter className="gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setInviteOpen(false)}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="submit"
+                disabled={actionInProgress === 'create-user'}
+                className="gap-2 bg-emerald-800 text-white hover:bg-emerald-900"
+              >
+                <UserPlus className="h-4 w-4" />
+                {actionInProgress === 'create-user' ? 'Creating profile...' : 'Create user profile'}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+    </>
   );
 }

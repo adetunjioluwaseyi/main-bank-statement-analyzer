@@ -224,6 +224,7 @@ export default function Home() {
   const { user, profile, loading, isSuspended, refreshProfile, logoutUser } = useAuth();
   const [workspaceUser, setWorkspaceUser] = useState<WorkspaceUser | null>(null);
   const [statementHistory, setStatementHistory] = useState<StatementReportRecord[]>([]);
+  const workspaceUserId = workspaceUser?.id;
 
   const statementSummary = useMemo<StatementDashboardSummary>(() => {
     const activityByDate = new Map<string, { successful: number; failed: number }>();
@@ -277,6 +278,48 @@ export default function Home() {
     setWorkspaceReady(true);
   }, [loading, user, profile]);
 
+  useEffect(() => {
+    if (!workspaceUserId) return;
+    let active = true;
+
+    const loadStatementHistory = async () => {
+      try {
+        const response = await fetch("/api/reports", { cache: "no-store" });
+        const result = (await response.json()) as {
+          message?: string;
+          records?: StatementReportRecord[];
+        };
+        if (!response.ok || !Array.isArray(result.records)) {
+          throw new Error(result.message || "Saved analysis history could not be loaded.");
+        }
+        if (active) {
+          setStatementHistory((current) => {
+            const recordsById = new Map(current.map((record) => [record.id, record]));
+            for (const record of result.records || []) {
+              recordsById.set(record.id, record);
+            }
+            return Array.from(recordsById.values()).sort(
+              (left, right) =>
+                new Date(right.analyzedAt).getTime() - new Date(left.analyzedAt).getTime()
+            );
+          });
+        }
+      } catch (error) {
+        console.error("[Reports] Could not load saved analysis history:", error);
+        if (active) {
+          toast.error(
+            "Could not load saved analysis history. Check the MySQL settings and WAMP service."
+          );
+        }
+      }
+    };
+
+    void loadStatementHistory();
+    return () => {
+      active = false;
+    };
+  }, [workspaceUserId]);
+
   const handleAdLogin = async (authenticatedUser: WorkspaceUser) => {
     setWorkspaceUser(authenticatedUser);
     setWorkspaceReady(true);
@@ -324,28 +367,45 @@ export default function Home() {
   };
 
   const recordStatementReport = useCallback(
-    (report: StatementReportInput) => {
-      const record: StatementReportRecord = {
-        id: crypto.randomUUID(),
-        fileName: report.fileName,
-        analyzedAt: new Date().toISOString(),
-        transactionCount: report.transactionCount ?? 0,
-        status: report.status,
-        openingBalance: report.openingBalance ?? null,
-        closingBalance: report.closingBalance ?? null,
-        totalInflow: report.totalInflow ?? null,
-        totalOutflow: report.totalOutflow ?? null,
-        integrityStatus: report.integrityStatus ?? null,
-        failureMessage: report.failureMessage ?? null,
-      };
-      setStatementHistory((current) => [record, ...current]);
+    async (report: StatementReportInput): Promise<void> => {
+      try {
+        const response = await fetch("/api/reports", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(report),
+        });
+        const result = (await response.json()) as { id?: string; message?: string };
+        if (!response.ok || !result.id) {
+          throw new Error(result.message || "The report API rejected the save.");
+        }
+
+        const record: StatementReportRecord = {
+          id: result.id,
+          fileName: report.fileName,
+          analyzedAt: new Date().toISOString(),
+          transactionCount: report.status === "success" ? report.transactionCount ?? 0 : 0,
+          status: report.status,
+          openingBalance: report.status === "success" ? report.openingBalance ?? null : null,
+          closingBalance: report.status === "success" ? report.closingBalance ?? null : null,
+          totalInflow: report.status === "success" ? report.totalInflow ?? null : null,
+          totalOutflow: report.status === "success" ? report.totalOutflow ?? null : null,
+          integrityStatus: report.integrityStatus ?? null,
+          failureMessage: report.failureMessage ?? null,
+        };
+        setStatementHistory((current) => [record, ...current]);
+      } catch (error) {
+        console.error("[Reports] Could not save analysis history:", error);
+        toast.error(
+          "Analysis activity could not be saved. Check MYSQL_* in .env.local and confirm WAMP's MySQL service is running."
+        );
+      }
     },
     []
   );
 
   const recordAnalysisFailure = useCallback(
     (fileName: string, message: string) => {
-      recordStatementReport({
+      void recordStatementReport({
         fileName,
         status: "failed",
         failureMessage: message,
@@ -731,7 +791,7 @@ export default function Home() {
     const key = `${statement.fileName}_${statement.rows.length}_${analysis.net}`;
     if (lastLoggedKey === key) return;
     setLastLoggedKey(key);
-    recordStatementReport({
+    void recordStatementReport({
       fileName: statement.fileName,
       status: "success",
       fileSize: statement.fileSize || 0,
@@ -829,13 +889,20 @@ export default function Home() {
 
   if (showDashboard) {
     return (
-      <LandingDashboard
-        user={workspaceUser}
-        records={statementHistory}
-        summary={statementSummary}
-        onStartAnalysis={startAnalysis}
-        onLogout={handleWorkspaceLogout}
-      />
+      <>
+        <LandingDashboard
+          user={workspaceUser}
+          records={statementHistory}
+          summary={statementSummary}
+          onStartAnalysis={startAnalysis}
+          onOpenAdmin={() => setIsAdminDashboardOpen(true)}
+          onLogout={handleWorkspaceLogout}
+        />
+        <AdminDashboard
+          open={isAdminDashboardOpen}
+          onOpenChange={setIsAdminDashboardOpen}
+        />
+      </>
     );
   }
 

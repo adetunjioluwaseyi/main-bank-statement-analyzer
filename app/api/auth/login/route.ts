@@ -6,6 +6,7 @@ import {
   getSessionExpiry,
   SESSION_COOKIE_NAME,
 } from "@/lib/server-session";
+import { getPersistedUser, type PersistedUser } from "@/lib/mysql";
 
 // Configuration matching your PHP AD setup
 const LDAP_URL = process.env.LDAP_URL || "ldap://NG100ADC01.advans.ad:389";
@@ -25,18 +26,35 @@ export async function POST(request: Request) {
   let userClient: Client | null = null;
 
   try {
-    const body = await request.json();
-    const { username, password } = body;
+    let body: unknown;
+    try {
+      body = await request.json();
+    } catch {
+      return NextResponse.json(
+        { responseCode: "99", responseMessage: "A valid JSON sign-in request is required." },
+        { status: 400 }
+      );
+    }
 
-    if (!username || !password) {
+    if (
+      !body ||
+      typeof body !== "object" ||
+      !("username" in body) ||
+      typeof body.username !== "string" ||
+      !body.username.trim() ||
+      !("password" in body) ||
+      typeof body.password !== "string" ||
+      !body.password
+    ) {
       return NextResponse.json(
         { responseCode: "99", responseMessage: "Username and password are required" },
         { status: 400 }
       );
     }
+    const { username, password } = body;
 
     // Extract username if user typed an email (e.g., user@advans.ad -> user)
-    const cleanUsername = username.includes("@") ? username.split("@")[0] : username;
+    const cleanUsername = (username.includes("@") ? username.split("@")[0] : username).trim();
 
     // 1. Initialize LDAP admin connection
     adminClient = new Client({
@@ -107,13 +125,43 @@ export async function POST(request: Request) {
     const fullName = `${firstName} ${lastName}`.trim() || cleanUsername;
     const email = (userEntry.mail as string) || `${cleanUsername}@advans.ad`;
     const mobile = (userEntry.telephoneNumber as string) || "";
+    let persistedUser: PersistedUser | null;
+    try {
+      persistedUser = await getPersistedUser(cleanUsername);
+    } catch (error) {
+      console.error("[Auth] Could not verify the provisioned user in MySQL:", error);
+      return NextResponse.json(
+        {
+          responseCode: "99",
+          responseMessage: "The user database is unavailable. Please try again later.",
+        },
+        { status: 503 }
+      );
+    }
+
+    if (!persistedUser) {
+      return NextResponse.json(
+        {
+          responseCode: "03",
+          responseMessage: "Your AD account has not been provisioned by an administrator.",
+        },
+        { status: 403 }
+      );
+    }
+    if (persistedUser.status === "suspended") {
+      return NextResponse.json(
+        { responseCode: "04", responseMessage: "Your account has been suspended." },
+        { status: 403 }
+      );
+    }
+
     const authenticatedUser: AuthenticatedUser = {
-      id: `ad:${cleanUsername.toLowerCase()}`,
-      username: cleanUsername,
-      name: fullName,
-      email,
-      role: "user",
-      status: "active",
+      id: persistedUser.id,
+      username: persistedUser.username,
+      name: persistedUser.displayName || fullName,
+      email: persistedUser.email || email,
+      role: persistedUser.role,
+      status: persistedUser.status,
     };
 
     const response = NextResponse.json(

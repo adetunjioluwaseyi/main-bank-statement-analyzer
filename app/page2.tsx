@@ -965,13 +965,20 @@ export default function Home() {
 
   if (showDashboard) {
     return (
-      <LandingDashboard
-        user={workspaceUser}
-        records={statementHistory}
-        summary={statementSummary}
-        onStartAnalysis={startAnalysis}
-        onLogout={handleWorkspaceLogout}
-      />
+      <>
+        <LandingDashboard
+          user={workspaceUser}
+          records={statementHistory}
+          summary={statementSummary}
+          onStartAnalysis={startAnalysis}
+          onOpenAdmin={() => setIsAdminDashboardOpen(true)}
+          onLogout={handleWorkspaceLogout}
+        />
+        <AdminDashboard
+          open={isAdminDashboardOpen}
+          onOpenChange={setIsAdminDashboardOpen}
+        />
+      </>
     );
   }
 
