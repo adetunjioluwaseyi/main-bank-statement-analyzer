@@ -46,6 +46,7 @@ class MultiStatementReconcilerTests(unittest.TestCase):
 
         self.assertEqual(summary["matched_internal_transfers_count"], 1)
         self.assertEqual(summary["total_internal_fund_flow"], 1000.0)
+        self.assertEqual(summary["matching_diagnostics"]["time_window_hours"], 24)
         self.assertTrue(all(tx["is_internal_transfer"] for tx in transactions))
 
     def test_does_not_match_exact_amount_after_24_hours(self):
@@ -54,6 +55,15 @@ class MultiStatementReconcilerTests(unittest.TestCase):
         )
 
         self.assertEqual(summary["matched_internal_transfers_count"], 0)
+
+    def test_matches_numeric_strings_with_commas(self):
+        audits = build_audits("2026-12-01T10:05:00Z")
+        audits[0]["transactions"][0]["debit"] = "1,000.00"
+        audits[1]["transactions"][0]["credit"] = "1,000.00"
+
+        _, summary = reconcile_client_multi_accounts(audits)
+
+        self.assertEqual(summary["matched_internal_transfers_count"], 1)
 
     def test_does_not_match_amount_with_fee_difference(self):
         _, summary = reconcile_client_multi_accounts(
