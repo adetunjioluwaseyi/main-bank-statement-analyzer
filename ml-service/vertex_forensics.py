@@ -4,6 +4,7 @@ from typing import List, Optional, Literal
 from pydantic import BaseModel, Field
 from google import genai
 from google.genai import types
+import pymupdf
 
 # -------------------------------------------------------------
 # 1. Pydantic Schemas
@@ -84,20 +85,85 @@ def analyze_statement_with_vertex(pdf_bytes: bytes) -> Optional[SingleStatementA
             location=location
         )
 
-        response = vertex_client.models.generate_content(
-            model=model_name,
-            contents=[pdf_part, ANALYSIS_PROMPT],
-            config=types.GenerateContentConfig(
-                response_mime_type="application/json",
-                response_schema=SingleStatementAnalysis,
-                temperature=0.0,
-            ),
-        )
+        chunk_size = 25
+        source_pdf = pymupdf.open(stream=pdf_bytes, filetype="pdf")
+        page_count = source_pdf.page_count
+        chunk_results = []
 
-        if response.parsed:
-            result = response.parsed
-            result.engine_used = "GOOGLE_CLOUD_VERTEX_AI"
-            print("✅ [Tier 1] Vertex AI analysis succeeded.")
+        if page_count <= chunk_size:
+            chunks = [pdf_bytes]
+        else:
+            chunks = []
+            for start in range(0, page_count, chunk_size):
+                chunk_pdf = pymupdf.open()
+                chunk_pdf.insert_pdf(source_pdf, from_page=start, to_page=min(start + chunk_size, page_count) - 1)
+                chunk_bytes = chunk_pdf.tobytes()
+                chunk_pdf.close()
+                chunks.append(chunk_bytes)
+        source_pdf.close()
+
+        for chunk_index, chunk in enumerate(chunks, start=1):
+            chunk_part = types.Part.from_bytes(data=chunk, mime_type="application/pdf")
+            response = vertex_client.models.generate_content(
+                model=model_name,
+                contents=[chunk_part, ANALYSIS_PROMPT],
+                config=types.GenerateContentConfig(
+                    response_mime_type="application/json",
+                    response_schema=SingleStatementAnalysis,
+                    temperature=0.0,
+                ),
+            )
+            if response.parsed:
+                chunk_results.append(response.parsed)
+                print(f"--> [Tier 1] Parsed Vertex chunk {chunk_index}/{len(chunks)}.")
+
+        if chunk_results:
+            first = chunk_results[0]
+            last = chunk_results[-1]
+            transactions = []
+            reasons = []
+            tamper_details = []
+            seen_transaction_keys = set()
+            for chunk_result in chunk_results:
+                for tx in chunk_result.transactions:
+                    key = (tx.date, tx.description, tx.debit, tx.credit, tx.balance)
+                    if key not in seen_transaction_keys:
+                        seen_transaction_keys.add(key)
+                        transactions.append(tx)
+                for reason in chunk_result.forensics.reasons:
+                    if reason not in reasons:
+                        reasons.append(reason)
+                for detail in chunk_result.forensics.tamper_details:
+                    if detail not in tamper_details:
+                        tamper_details.append(detail)
+
+            status_rank = {"VERIFIED": 0, "MANUAL_REVIEW": 1, "POSSIBLE_MANIPULATION": 2}
+            combined_status = max(
+                (chunk_result.forensics.status for chunk_result in chunk_results),
+                key=lambda status: status_rank[status],
+            )
+            result = SingleStatementAnalysis(
+                bank_provider=next((chunk.bank_provider for chunk in chunk_results if chunk.bank_provider), first.bank_provider),
+                account_number=next((chunk.account_number for chunk in chunk_results if chunk.account_number), first.account_number),
+                account_name=next((chunk.account_name for chunk in chunk_results if chunk.account_name), first.account_name),
+                period_start=first.period_start,
+                period_end=last.period_end,
+                opening_balance=next((chunk.opening_balance for chunk in chunk_results if chunk.opening_balance is not None), first.opening_balance),
+                closing_balance=next((chunk.closing_balance for chunk in reversed(chunk_results) if chunk.closing_balance is not None), last.closing_balance),
+                total_debits=sum(tx.debit for tx in transactions) or None,
+                total_credits=sum(tx.credit for tx in transactions) or None,
+                forensics=ForensicVerdict(
+                    is_tampered=any(chunk.forensics.is_tampered for chunk in chunk_results),
+                    status=combined_status,
+                    confidence=min(chunk.forensics.confidence for chunk in chunk_results),
+                    reasons=reasons,
+                    font_status=" | ".join(dict.fromkeys(chunk.forensics.font_status for chunk in chunk_results)),
+                    tamper_details=tamper_details,
+                ),
+                transactions=transactions,
+                engine_used="GOOGLE_CLOUD_VERTEX_AI",
+            )
+            print("✅ [Tier 1] Vertex AI chunks succeeded.")
             return result
 
     except Exception as vertex_err:

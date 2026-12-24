@@ -329,6 +329,32 @@ async def analyze_client_portfolio(files: List[UploadFile] = File(...)):
 
     # Inter-account transfer matching (Fidelity <-> Union Bank)
     reconciled_txs, flow_summary = reconcile_client_multi_accounts(individual_audits)
+    print("[Portfolio] reconciliation diagnostics:")
+    for statement in individual_audits:
+        account_number = str(statement.get("account_number") or "")
+        masked_account = (
+            f"...{account_number[-4:]}"
+            if len(account_number) > 4
+            else ("..." if account_number else "")
+        )
+        movements = [
+            {
+                "date": tx.get("date"),
+                "debit": tx.get("debit", 0),
+                "credit": tx.get("credit", 0),
+            }
+            for tx in statement.get("transactions", [])
+            if float(tx.get("debit", 0) or 0) > 0
+            or float(tx.get("credit", 0) or 0) > 0
+        ]
+        print(
+            f"[Portfolio] file={statement.get('fileName')} "
+            f"engine={statement.get('engine')} "
+            f"bank={statement.get('bank_provider')} "
+            f"account={masked_account} "
+            f"movements={movements}"
+        )
+    print(f"[Portfolio] flow_summary={flow_summary}")
 
     headers = ["Bank", "Date", "Description", "Debit", "Credit", "Balance", "Inter-Account Flow"]
     formatted_rows = []
