@@ -6,7 +6,7 @@ load_dotenv(Path(__file__).with_name(".env"))
 
 from fastapi import FastAPI, UploadFile, File, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 import hashlib
 import io
 import re
@@ -140,6 +140,49 @@ def compute_local_tamper_score(features: dict) -> tuple[float, str, list[str]]:
     return tamper_proba, status, reason_codes
 
 
+def _apply_vertex_ledger(ledger: Dict[str, Any], vertex_result: Any) -> Dict[str, Any]:
+    transactions = [
+        {
+            "date": tx.date,
+            "description": tx.description,
+            "debit": tx.debit,
+            "credit": tx.credit,
+            "balance": tx.balance,
+        }
+        for tx in vertex_result.transactions
+    ]
+
+    total_inflow = vertex_result.total_credits
+    if total_inflow is None:
+        total_inflow = sum(tx["credit"] for tx in transactions)
+    total_outflow = vertex_result.total_debits
+    if total_outflow is None:
+        total_outflow = sum(tx["debit"] for tx in transactions)
+
+    total_inflow = round(float(total_inflow), 2)
+    total_outflow = round(float(total_outflow), 2)
+    ledger.update({
+        "bank_provider": vertex_result.bank_provider or ledger["bank_provider"],
+        "account_name": vertex_result.account_name or ledger["account_name"],
+        "account_number": vertex_result.account_number or ledger["account_number"],
+        "opening_balance": (
+            vertex_result.opening_balance
+            if vertex_result.opening_balance is not None
+            else ledger["opening_balance"]
+        ),
+        "closing_balance": (
+            vertex_result.closing_balance
+            if vertex_result.closing_balance is not None
+            else ledger["closing_balance"]
+        ),
+        "total_inflow": total_inflow,
+        "total_outflow": total_outflow,
+        "net_movement": round(total_inflow - total_outflow, 2),
+        "transactions": transactions,
+    })
+    return ledger
+
+
 # --- ENDPOINT 1: SINGLE STATEMENT AUDIT ---
 
 @app.post("/api/v1/analyze")
@@ -152,10 +195,10 @@ async def analyze_single_statement(file: UploadFile = File(...)):
     features = extract_pdf_features(contents)
     tamper_proba, local_status, local_reasons = compute_local_tamper_score(features)
 
-    # 1. Deterministic Multi-page Ledger Extraction
+    # Keep local extraction available as a fallback for missing Vertex fields.
     ledger = extract_ledger_from_pdf(contents)
 
-    # 2. Try Gemini via AI Studio for forensic/visual layout verification
+    # Try Vertex AI (with AI Studio fallback) for forensics and transaction extraction.
     vertex_result = analyze_statement_with_vertex(contents)
 
     if vertex_result:
@@ -164,6 +207,8 @@ async def analyze_single_statement(file: UploadFile = File(...)):
         confidence = vertex_result.forensics.confidence
         font_status = vertex_result.forensics.font_status
         engine = getattr(vertex_result, "engine_used", "GOOGLE_AI_STUDIO")
+
+        ledger = _apply_vertex_ledger(ledger, vertex_result)
     else:
         status = local_status
         reasons = local_reasons + ["PARSED_VIA_DETERMINISTIC_LOCAL_ENGINE"]
@@ -226,12 +271,39 @@ async def analyze_client_portfolio(files: List[UploadFile] = File(...)):
         features = extract_pdf_features(contents)
         tamper_proba, local_status, local_reasons = compute_local_tamper_score(features)
 
-        # Exact multi-page ledger parsing
+        # Keep local extraction available as a fallback for missing Vertex fields.
         ledger = extract_ledger_from_pdf(contents)
+        vertex_result = analyze_statement_with_vertex(contents)
+        if vertex_result:
+            ledger = _apply_vertex_ledger(ledger, vertex_result)
+            statuses = {local_status, vertex_result.forensics.status}
+            status = (
+                "POSSIBLE_MANIPULATION"
+                if "POSSIBLE_MANIPULATION" in statuses
+                else "MANUAL_REVIEW"
+                if "MANUAL_REVIEW" in statuses
+                else "VERIFIED"
+            )
+            reasons = list(local_reasons)
+            for reason in vertex_result.forensics.reasons:
+                if reason not in reasons:
+                    reasons.append(reason)
+            confidence = min(
+                round(1.0 - tamper_proba, 2),
+                vertex_result.forensics.confidence,
+            )
+            font_status = vertex_result.forensics.font_status
+            engine = getattr(vertex_result, "engine_used", "GOOGLE_AI_STUDIO")
+        else:
+            status = local_status
+            reasons = local_reasons
+            confidence = round(1.0 - tamper_proba, 2)
+            font_status = "Inspected via local structural parser"
+            engine = "LOCAL_EXTRACTOR"
 
-        if local_status == "POSSIBLE_MANIPULATION":
+        if status == "POSSIBLE_MANIPULATION":
             has_any_tampering = True
-            tamper_alerts.extend([f"[{file.filename}] {r}" for r in local_reasons])
+            tamper_alerts.extend([f"[{file.filename}] {r}" for r in reasons])
 
         individual_audits.append({
             "fileName": file.filename,
@@ -245,12 +317,13 @@ async def analyze_client_portfolio(files: List[UploadFile] = File(...)):
             "total_outflow": ledger["total_outflow"],
             "net_movement": ledger["net_movement"],
             "forensics": {
-                "is_tampered": local_status == "POSSIBLE_MANIPULATION",
-                "status": local_status,
-                "confidence": round(1.0 - tamper_proba, 2),
-                "reasons": local_reasons,
-                "font_status": "Inspected via local structural parser"
+                "is_tampered": status == "POSSIBLE_MANIPULATION",
+                "status": status,
+                "confidence": confidence,
+                "reasons": reasons,
+                "font_status": font_status
             },
+            "engine": engine,
             "transactions": ledger["transactions"]
         })
 

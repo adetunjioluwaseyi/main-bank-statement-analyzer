@@ -21,12 +21,13 @@ python -m pip install -r requirement.txt
 python main.py
 ```
 
-For local AI settings, create `ml-service/.env.vertex` with
-`GOOGLE_CLOUD_PROJECT=your-project-id`, `GOOGLE_CLOUD_LOCATION=us-central1`,
-and optionally `VERTEX_MODEL=gemini-3.8-flash`. This local-only file is ignored
-by Git. The backend loads it on startup; environment variables already set by
-the shell or deployment take precedence. Restart the backend after changing
-the file.
+For local AI settings, copy `ml-service/.env.example` to `ml-service/.env` and
+set `GOOGLE_CLOUD_PROJECT=your-project-id`,
+`GOOGLE_CLOUD_LOCATION=us`, and optionally `VERTEX_MODEL=gemini-3.8-flash`.
+The `us` multi-region endpoint supports Gemini 3.8 Flash; `us-central1` does
+not. The local `.env` file is ignored by Git. Environment variables already
+set by the shell or deployment take precedence. Restart the backend after
+changing the configuration.
 
 If you want to use Google AI Studio instead of Vertex AI, set `GEMINI_API_KEY`
 in the same environment or a local `.env` file and keep it out of source control.
@@ -46,12 +47,12 @@ for that same environment. For local development, authenticate with
 attached service account. The identity needs permission to invoke Vertex AI,
 and the Vertex AI API must be enabled for the project.
 
-`VERTEX_MODEL` is optional and defaults to `gemini-3.8-flash`. The chosen model
-must be available in the configured location. If Vertex AI is not configured
-or a request fails, the backend logs the reason and falls back to local PDF
-extraction. If no Vertex configuration is available and `GEMINI_API_KEY` is
-defaulted to an empty value, the backend will fail fast instead of silently using
-an embedded secret.
+`VERTEX_MODEL` is optional and defaults to `gemini-3.8-flash`.
+`GOOGLE_CLOUD_LOCATION` defaults to `us`; the chosen model must be available in
+that location. If Vertex AI is not configured or a request fails, the backend
+logs the reason and falls back to local PDF extraction. If no Vertex
+configuration is available and `GEMINI_API_KEY` is defaulted to an empty value,
+the backend will fail fast instead of silently using an embedded secret.
 
 ### Hybrid training strategy
 

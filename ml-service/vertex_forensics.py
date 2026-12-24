@@ -74,9 +74,9 @@ def analyze_statement_with_vertex(pdf_bytes: bytes) -> Optional[SingleStatementA
     # --- TIER 1: VERTEX AI ---
     try:
         project_id = os.getenv("GOOGLE_CLOUD_PROJECT", "statement-analyzer-512616")
-        location = os.getenv("GOOGLE_CLOUD_LOCATION", "us-central1")
+        location = os.getenv("GOOGLE_CLOUD_LOCATION", "us")
         model_name = os.getenv("VERTEX_MODEL", "gemini-3.8-flash")
-        print(f"--> [Tier 1] Trying Vertex AI ({project_id} / {model_name})...")
+        print(f"--> [Tier 1] Trying Vertex AI ({project_id}, location={location}, model={model_name})...")
 
         vertex_client = genai.Client(
             vertexai=True,

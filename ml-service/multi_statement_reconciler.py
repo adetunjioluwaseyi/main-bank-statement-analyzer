@@ -1,6 +1,5 @@
 # ml-service/multi_statement_reconciler.py
-from datetime import datetime
-import re
+from datetime import datetime, timezone
 from typing import List, Dict, Any, Tuple
 
 
@@ -8,10 +7,31 @@ def parse_date(date_str: str) -> datetime:
     if not date_str:
         return datetime(1970, 1, 1)
 
-    cleaned = date_str.strip().split("\n")[0].split("T")[0]
-    cleaned = re.sub(r"\s+\d{1,2}:\d{2}(?::\d{2})?.*$", "", cleaned).strip()
+    cleaned = date_str.strip().split("\n")[0]
+
+    try:
+        parsed = datetime.fromisoformat(cleaned.replace("Z", "+00:00"))
+        if parsed.tzinfo is not None:
+            parsed = parsed.astimezone(timezone.utc).replace(tzinfo=None)
+        return parsed
+    except ValueError:
+        pass
 
     formats = [
+        "%d-%b-%y %H:%M:%S",
+        "%d-%b-%y %H:%M",
+        "%d-%b-%Y %H:%M:%S",
+        "%d-%b-%Y %H:%M",
+        "%Y-%m-%d %H:%M:%S",
+        "%Y-%m-%d %H:%M",
+        "%d/%m/%Y %H:%M:%S",
+        "%d/%m/%Y %H:%M",
+        "%d-%m-%Y %H:%M:%S",
+        "%d-%m-%Y %H:%M",
+        "%b %d, %Y %H:%M:%S",
+        "%b %d, %Y %H:%M",
+        "%d %b %Y %H:%M:%S",
+        "%d %b %Y %H:%M",
         "%d-%b-%y",    # 28-Apr-26 (Fidelity)
         "%d-%b-%Y",   # 28-Apr-2026
         "%Y-%m-%d",   # 2026-04-28 (Union Bank)
@@ -32,8 +52,7 @@ def parse_date(date_str: str) -> datetime:
 
 def reconcile_client_multi_accounts(
     audits: List[Dict[str, Any]],
-    time_window_hours: int = 72,
-    max_fee_variance: float = 200.0,
+     time_window_hours: int = 72,
 ) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
     """
     Identifies and links internal transfers between different bank statements
@@ -74,7 +93,7 @@ def reconcile_client_multi_accounts(
             if debit_tx["account_idx"] == credit_tx["account_idx"]:
                 continue
 
-            amount_diff = abs(debit_amt - credit_amt)
+            amounts_match = round(debit_amt, 2) == round(credit_amt, 2)
             dates_valid = (
                 debit_tx["parsed_date"].year > 1970
                 and credit_tx["parsed_date"].year > 1970
@@ -88,12 +107,8 @@ def reconcile_client_multi_accounts(
             is_matched = (
                 dates_valid
                 and time_diff_hours <= time_window_hours
-                and amount_diff <= max_fee_variance
+                and amounts_match
             )
-
-            # High-value exact amount fallback (e.g., ₦50M or ₦11M cross-bank transfers)
-            if not is_matched and amount_diff == 0.0 and debit_amt >= 1_000_000.0:
-                is_matched = True
 
             if is_matched:
                 debit_tx["is_internal_transfer"] = True
